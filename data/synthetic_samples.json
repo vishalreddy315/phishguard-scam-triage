@@ -1,0 +1,62 @@
+[
+  {
+    "id": "sample-bank-kyc",
+    "label": "Fake Bank KYC SMS",
+    "category": "Bank Impersonation",
+    "channel": "sms",
+    "expectedVerdict": "SCAM",
+    "sender": "AURORA-ALERT <alerts@aurorabank-verify-kyc.invalid>",
+    "subject": "Urgent: Account Suspended in 2 Hours",
+    "message": "DEAR CUSTOMER, Your AuroraBank netbanking will be BLOCKED today due to expired KYC. Update immediately at hxxp://aurorabank-kyc-update.invalid/login?id=99182 or call +1-555-0194. Do not share OTP except inside our portal."
+  },
+  {
+    "id": "sample-fake-job",
+    "label": "Fake Remote Job Offer",
+    "category": "Fake Job Offer",
+    "channel": "email",
+    "expectedVerdict": "SCAM",
+    "sender": "HR Recruiter <talent.desk@cresthire-careers.invalid>",
+    "subject": "Congrats! Remote Data Analyst — $450/day, No Interview",
+    "message": "Hello Candidate, You are pre-selected for a work-from-home role paying $450/day for 2 hours daily! To release your starter laptop kit, pay a refundable $99 registration deposit via UPI: cresthire.kit@novapay.invalid or click https://tinyurl.example.invalid/cresthire-onboarding within 24 hours. Reply on WhatsApp +1-555-0148."
+  },
+  {
+    "id": "sample-upi-refund",
+    "label": "Fake Payment / Refund Link",
+    "category": "Payment Link Scam",
+    "channel": "whatsapp",
+    "expectedVerdict": "SCAM",
+    "sender": "NovaPay Support <support@novapay-refunds.invalid>",
+    "subject": "",
+    "message": "Your cashback refund of $180.00 is pending approval! Open https://novapay-claim-bonus.invalid/collect and enter your UPI PIN to receive money immediately. Link expires in 15 minutes!"
+  },
+  {
+    "id": "sample-ambiguous-recruiter",
+    "label": "Unclear Recruiter Outreach",
+    "category": "Ambiguous / Needs Review",
+    "channel": "email",
+    "expectedVerdict": "NEEDS_REVIEW",
+    "sender": "Maya Patel (External) <maya.patel@northstar-staffing.example>",
+    "subject": "Following up on Backend Developer opening",
+    "message": "Hi Alex, I noticed your public Dart portfolio and thought of a contract role with a fintech client in Austin. Could we schedule a quick 15-minute intro call? Details are at https://northstar-staffing.example/roles/dart-402 — let me know if Tuesday works. No fee or payment is requested."
+  },
+  {
+    "id": "sample-ambiguous-parcel",
+    "label": "Borderline Delivery Fee Text",
+    "category": "Ambiguous / Needs Review",
+    "channel": "sms",
+    "expectedVerdict": "NEEDS_REVIEW",
+    "sender": "+1-555-0177",
+    "subject": "",
+    "message": "SwiftParcel Notice: Customs clearance for parcel SP-48210 requires address confirmation before Friday. Reply YES or review https://swiftparcel-notice.example/status/48210."
+  },
+  {
+    "id": "sample-legit-newsletter",
+    "label": "Legitimate Security Digest",
+    "category": "Legitimate",
+    "channel": "email",
+    "expectedVerdict": "LIKELY_SAFE",
+    "sender": "Engineering Digest <digest@example.org>",
+    "subject": "Weekly Open Source Release Notes",
+    "message": "Hi team, Here is this week's summary of package updates and changelogs from our internal engineering forum. No action is required. You can read the notes anytime on our regular intranet portal or unsubscribe in your account preferences."
+  }
+]

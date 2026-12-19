@@ -1,0 +1,243 @@
+{
+  "name": "PhishGuard 03 - Global Error Monitor & Alerting",
+  "nodes": [
+    {
+      "id": "adbd6ea3-4fd2-4579-815e-9e84a71214bf",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        320
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "2c3abe3e-042a-4dd8-9563-7d344f4dc126",
+      "name": "Classify Error Severity",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        320
+      ],
+      "parameters": {
+        "jsCode": "// Classify uncaught n8n workflow error for ops monitoring\nconst raw = $input.first().json || {};\nconst workflow = raw.workflow || {};\nconst execution = raw.execution || {};\nconst errObj = execution.error || raw.error || {};\nconst message = String(errObj.message || 'Unknown workflow error');\nconst lastNode = String(execution.lastNodeExecuted || 'unknown');\n\nconst isCritical = /timeout|502|503|auth|credential|crash|out of memory|core_triage/i.test(`${message} ${workflow.name || ''} ${lastNode}`);\n\nreturn [{\n  json: {\n    errorId: 'err-' + Date.now(),\n    workflowId: String(workflow.id || 'unknown'),\n    workflowName: String(workflow.name || 'PhishGuard Workflow'),\n    executionId: String(execution.id || ''),\n    lastNodeExecuted: lastNode,\n    errorMessage: message.slice(0, 500),\n    severity: isCritical ? 'CRITICAL' : 'WARNING',\n    occurredAt: new Date().toISOString(),\n  }\n}];"
+      }
+    },
+    {
+      "id": "7a14a590-b59c-428a-b9cd-5c3a15c6e1ef",
+      "name": "Record Error in Dart Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/error-logs' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 6000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 400
+    },
+    {
+      "id": "5fe35cd7-3ea1-44b6-bccb-fa97f8e67c68",
+      "name": "Is Critical Severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        920,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0545aa26-98f7-49af-b8c8-930a66db74cb",
+              "leftValue": "={{ $('Classify Error Severity').first().json.severity }}",
+              "rightValue": "CRITICAL",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "986bfa8a-77ef-4c80-8b71-7a63801c7033",
+      "name": "Send Ops Alert Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ERROR_ALERT_WEBHOOK_URL || ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/audit-log' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'CRITICAL_WORKFLOW_ERROR', ...$('Classify Error Severity').first().json }) }}",
+        "options": {
+          "timeout": 6000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "00218193-10d9-4709-a34c-b3e899cc5a8a",
+      "name": "Record Warning Complete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        360
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'warning_logged', ...$('Classify Error Severity').first().json } }];"
+      }
+    },
+    {
+      "id": "6ff88537-177c-44dd-b1c6-9db6aa964928",
+      "name": "Local Dead-Letter Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const errEvent = $('Classify Error Severity').first().json;\nconst sendErr = $input.first().json || {};\nreturn [{\n  json: {\n    ...errEvent,\n    deliveryStatus: 'LOCAL_LOG_ONLY',\n    deliveryError: String((sendErr.error && sendErr.error.message) || sendErr.message || 'Alert endpoint unreachable'),\n  }\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify Error Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Error Severity": {
+      "main": [
+        [
+          {
+            "node": "Record Error in Dart Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Error in Dart Backend": {
+      "main": [
+        [
+          {
+            "node": "Is Critical Severity?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Local Dead-Letter Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Critical Severity?": {
+      "main": [
+        [
+          {
+            "node": "Send Ops Alert Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Warning Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Ops Alert Webhook": {
+      "main": [
+        [
+          {
+            "node": "Record Warning Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Local Dead-Letter Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

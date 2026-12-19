@@ -1,0 +1,652 @@
+{
+  "name": "PhishGuard 02 - Human Review Approval & Community Feed",
+  "nodes": [
+    {
+      "id": "a14051a1-7a3b-4227-b8eb-5c1d1a487652",
+      "name": "Webhook: Review Decision",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        380
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "phishguard-review-decision",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "fdf7e8ef-4c05-414f-9758-52e961da4887"
+    },
+    {
+      "id": "60f06d2d-b122-4786-8fd8-0ea12293f94e",
+      "name": "Validate Reviewer Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        380
+      ],
+      "parameters": {
+        "jsCode": "// Validate Human-in-the-Loop Analyst Decision before executing risky/irreversible actions\nconst envIn = $input.first().json || {};\nconst body = envIn.body && typeof envIn.body === 'object' ? envIn.body : envIn;\n\nconst reviewId = String(body.reviewId || '').trim();\nconst caseId = String(body.caseId || '').trim();\nconst decision = String(body.decision || '').trim().toUpperCase();\nconst reviewerId = String(body.reviewerId || '').trim();\nconst reviewerNote = String(body.reviewerNote || '').trim();\nconst humanConfirmed = body.humanConfirmed === true;\n\nconst allowedDecisions = [\n  'APPROVE_SCAM_PUBLISH',\n  'APPROVE_BLOCK_DOMAIN',\n  'MARK_SAFE_FALSE_POSITIVE',\n  'ESCALATE_INVESTIGATION',\n];\n\nconst errors = [];\nif (!reviewId || !caseId) errors.push('reviewId and caseId are required.');\nif (!allowedDecisions.includes(decision)) errors.push(`decision must be one of: ${allowedDecisions.join(', ')}`);\nif (!reviewerId || reviewerId.length < 2) errors.push('A human reviewerId is required for auditability.');\nif ((decision === 'APPROVE_SCAM_PUBLISH' || decision === 'APPROVE_BLOCK_DOMAIN') && !humanConfirmed) {\n  errors.push('Explicit humanConfirmed=true acknowledgement is mandatory for public publishing or external domain blocking.');\n}\n\nif (errors.length) {\n  return [{\n    json: {\n      isValid: false,\n      error: errors.join(' '),\n      reviewId,\n      caseId,\n      timestamp: new Date().toISOString(),\n    }\n  }];\n}\n\n// Anonymize scam report payload before publishing to Community Feed\nconst caseData = body.caseData && typeof body.caseData === 'object' ? body.caseData : {};\nconst category = String(caseData.category || 'Unclear');\nconst riskScore = Number(caseData.riskScore || 75);\nconst summary = String(caseData.summaryPlainEnglish || 'Analyst-verified scam message pattern.').slice(0, 400);\nconst redFlags = Array.isArray(caseData.redFlags) ? caseData.redFlags.slice(0, 5) : [];\nconst domains = caseData.indicators && Array.isArray(caseData.indicators.domains)\n  ? caseData.indicators.domains.slice(0, 5)\n  : [];\nconst channel = String(caseData.channel || 'sms');\n\nconst defangDomain = (d) => String(d).replace(/\\./g, '[.]');\n\nreturn [{\n  json: {\n    isValid: true,\n    reviewId,\n    caseId,\n    decision,\n    reviewerId,\n    reviewerNote: reviewerNote || `Reviewed by ${reviewerId}`,\n    humanConfirmed,\n    decidedAt: new Date().toISOString(),\n    publishPayload: {\n      caseId,\n      reviewId,\n      title: `${category} (${channel.toUpperCase()})`,\n      category,\n      channel,\n      riskScore,\n      summaryPlainEnglish: summary,\n      redFlags,\n      defangedDomains: domains.map(defangDomain),\n      domains,\n      verifiedBy: reviewerId,\n      publishedAt: new Date().toISOString(),\n    },\n  }\n}];"
+      }
+    },
+    {
+      "id": "2e97c994-d8de-4bb9-b447-f15dea5e0faf",
+      "name": "Approval Gate Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        380
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "46c96a87-bdb7-4921-8ea5-fd9d22b6e7d8",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "732969ff-97b8-47a4-a1ad-b57e4e116b25",
+      "name": "Format 400 Gate Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        620
+      ],
+      "parameters": {
+        "jsCode": "const v = $input.first().json || {};\nreturn [{\n  json: {\n    ok: false,\n    error: v.error || 'Invalid reviewer decision payload.',\n    timestamp: v.timestamp || new Date().toISOString(),\n  }\n}];"
+      }
+    },
+    {
+      "id": "ff4a302c-be3b-4ed3-a554-74b68b2da58c",
+      "name": "Respond 400 Rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        620
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "41883da1-1d08-43b1-a708-21d3c0c60ad8",
+      "name": "Switch Analyst Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        900,
+        340
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9dac85c6-614b-4076-b10a-a18a4ee11df8",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "APPROVE_SCAM_PUBLISH",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Publish to Community Feed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7693542f-d1a6-4c5f-b6fc-bb61af38c415",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "APPROVE_BLOCK_DOMAIN",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Report / Block Domain"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6577921d-f82f-40e7-8492-6af9154574f5",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "MARK_SAFE_FALSE_POSITIVE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Confirm Safe / False Positive"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "6b44ddaa-0fe8-4772-a621-372cfa5d50e0",
+      "name": "Publish Anonymized Scam to Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/community-feed' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ...$json.publishPayload, decision: $json.decision, reviewerId: $json.reviewerId, reviewerNote: $json.reviewerNote }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 400
+    },
+    {
+      "id": "c3d5a1d6-0667-457c-bf0e-821d72f1988d",
+      "name": "Notify External Community Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.COMMUNITY_ALERT_WEBHOOK_URL || ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/audit-log' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'COMMUNITY_ALERT_PUBLISHED', reviewId: $('Validate Reviewer Approval').first().json.reviewId, caseId: $('Validate Reviewer Approval').first().json.caseId, approvedBy: $('Validate Reviewer Approval').first().json.reviewerId, category: $('Validate Reviewer Approval').first().json.publishPayload.category, defangedDomains: $('Validate Reviewer Approval').first().json.publishPayload.defangedDomains }) }}",
+        "options": {
+          "timeout": 6000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4ce7f569-9140-43a9-87ce-7ea418766a58",
+      "name": "Dispatch Domain Blocklist Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        290
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.BLOCKLIST_WEBHOOK_URL || ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/audit-log' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'DOMAIN_BLOCK_APPROVED', reviewId: $json.reviewId, caseId: $json.caseId, approvedBy: $json.reviewerId, note: $json.reviewerNote, domains: $json.publishPayload.defangedDomains }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 400
+    },
+    {
+      "id": "2a39779a-e5e2-4f92-bc16-67c774364a57",
+      "name": "Resolve Case as Safe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        460
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/reviews/resolve' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reviewId: $json.reviewId, caseId: $json.caseId, decision: 'MARK_SAFE_FALSE_POSITIVE', resolvedStatus: 'RESOLVED_SAFE', reviewerId: $json.reviewerId, reviewerNote: $json.reviewerNote, decidedAt: $json.decidedAt }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "39eccf87-2814-46d0-bcdf-ca860b71dbb5",
+      "name": "Escalate Review Priority",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        620
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/reviews/resolve' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reviewId: $json.reviewId, caseId: $json.caseId, decision: 'ESCALATE_INVESTIGATION', resolvedStatus: 'ESCALATED', reviewerId: $json.reviewerId, reviewerNote: $json.reviewerNote, decidedAt: $json.decidedAt }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2b228769-5290-429f-a8b5-59a5f50afe0c",
+      "name": "Notify Webhook Warning Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1570,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const err = $input.first().json || {};\nreturn [{ json: { notificationStatus: 'degraded', notificationError: String((err.error && err.error.message) || err.message || 'Optional community webhook failed').slice(0, 180) } }];"
+      }
+    },
+    {
+      "id": "8104ce4b-6921-4e80-8e7b-0159f82e15fa",
+      "name": "Format Approval Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const input = $('Validate Reviewer Approval').first().json;\nconst res = $input.first().json || {};\nreturn [{\n  json: {\n    ok: true,\n    reviewId: input.reviewId,\n    caseId: input.caseId,\n    decision: input.decision,\n    reviewerId: input.reviewerId,\n    decidedAt: input.decidedAt,\n    actionResult: res,\n    auditNote: `Human-approved action '${input.decision}' executed by n8n workflow.`,\n  }\n}];"
+      }
+    },
+    {
+      "id": "9f71eb33-9b3e-421e-861b-f7f43af06bf5",
+      "name": "Format Execution Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        520
+      ],
+      "parameters": {
+        "jsCode": "const input = $('Validate Reviewer Approval').first().json;\nconst err = $input.first().json || {};\nconst errMsg = (err.error && err.error.message) || err.message || 'Downstream service failed';\nreturn [{\n  json: {\n    ok: false,\n    reviewId: input.reviewId,\n    caseId: input.caseId,\n    decision: input.decision,\n    error: `Action failed safely during execution: ${String(errMsg).slice(0, 220)}`,\n    retryRecommended: true,\n    timestamp: new Date().toISOString(),\n  }\n}];"
+      }
+    },
+    {
+      "id": "594bc847-7536-468b-8b50-d5cc05706711",
+      "name": "Respond 200 Action Complete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1960,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "a8f271a7-08ea-4cd3-98e8-66826c53c6b1",
+      "name": "Respond 502 Action Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1960,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Review Decision": {
+      "main": [
+        [
+          {
+            "node": "Validate Reviewer Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Reviewer Approval": {
+      "main": [
+        [
+          {
+            "node": "Approval Gate Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval Gate Valid?": {
+      "main": [
+        [
+          {
+            "node": "Switch Analyst Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format 400 Gate Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format 400 Gate Error": {
+      "main": [
+        [
+          {
+            "node": "Respond 400 Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Analyst Action": {
+      "main": [
+        [
+          {
+            "node": "Publish Anonymized Scam to Feed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dispatch Domain Blocklist Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve Case as Safe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Review Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish Anonymized Scam to Feed": {
+      "main": [
+        [
+          {
+            "node": "Notify External Community Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Execution Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify External Community Webhook": {
+      "main": [
+        [
+          {
+            "node": "Format Approval Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Webhook Warning Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Webhook Warning Fallback": {
+      "main": [
+        [
+          {
+            "node": "Format Approval Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Domain Blocklist Report": {
+      "main": [
+        [
+          {
+            "node": "Format Approval Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Execution Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Case as Safe": {
+      "main": [
+        [
+          {
+            "node": "Format Approval Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Execution Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate Review Priority": {
+      "main": [
+        [
+          {
+            "node": "Format Approval Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Execution Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Approval Success": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Action Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Execution Error": {
+      "main": [
+        [
+          {
+            "node": "Respond 502 Action Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

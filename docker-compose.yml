@@ -1,0 +1,57 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: phishguard-backend
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - HOST=0.0.0.0
+      - DATA_DIR=/app/data
+      - SAMPLES_FILE=/app/samples/synthetic_samples.json
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET:-phishguard-local-dev-secret-change-me}
+      - N8N_BASE_URL=http://n8n:5678
+      - N8N_TRIAGE_WEBHOOK_URL=http://n8n:5678/webhook/phishguard-triage
+      - N8N_REVIEW_APPROVAL_WEBHOOK_URL=http://n8n:5678/webhook/phishguard-review-decision
+      - N8N_REQUEST_TIMEOUT_SECONDS=${N8N_REQUEST_TIMEOUT_SECONDS:-45}
+    volumes:
+      - backend_data:/app/data
+      - ./data/synthetic_samples.json:/app/samples/synthetic_samples.json:ro
+    restart: unless-stopped
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: phishguard-n8n
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=false
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=UTC
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - PHISHGUARD_BACKEND_URL=http://backend:8080
+      - PHISHGUARD_INTERNAL_SECRET=${INTERNAL_API_SECRET:-phishguard-local-dev-secret-change-me}
+      - URLHAUS_AUTH_KEY=${URLHAUS_AUTH_KEY:-}
+      - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-}
+      - ABUSEIPDB_API_KEY=${ABUSEIPDB_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.0-flash}
+      - COMMUNITY_ALERT_WEBHOOK_URL=${COMMUNITY_ALERT_WEBHOOK_URL:-}
+      - BLOCKLIST_WEBHOOK_URL=${BLOCKLIST_WEBHOOK_URL:-}
+      - ERROR_ALERT_WEBHOOK_URL=${ERROR_ALERT_WEBHOOK_URL:-}
+      - SYNTHETIC_DEMO_TI=${SYNTHETIC_DEMO_TI:-true}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  backend_data:
+  n8n_data:

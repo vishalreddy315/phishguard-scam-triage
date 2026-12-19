@@ -1,0 +1,347 @@
+{
+  "name": "PhishGuard 04 - Trending Scams Digest",
+  "nodes": [
+    {
+      "id": "c425efec-81aa-4a01-af29-26b83b491daf",
+      "name": "Schedule: Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        180,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d1c85919-a511-48c5-baee-d80ff519ea73",
+      "name": "Fetch Verified Community Scams",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/community/feed' }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 400
+    },
+    {
+      "id": "16d50dbf-b244-4016-bf68-442ecdaac3b6",
+      "name": "Handle Feed Fetch Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        520
+      ],
+      "parameters": {
+        "jsCode": "const err = $input.first().json || {};\nreturn [{\n  json: {\n    status: 'digest_skipped_fetch_error',\n    error: String((err.error && err.error.message) || err.message || 'Could not reach Dart backend feed'),\n    timestamp: new Date().toISOString(),\n  }\n}];"
+      }
+    },
+    {
+      "id": "7a16311d-c970-4bc5-bcf3-493dddd37675",
+      "name": "Compute Trending Categories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        280
+      ],
+      "parameters": {
+        "jsCode": "// Aggregate approved community scams and detect trending spike categories\nconst res = $input.first().json || {};\nconst items = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);\n\nconst byCategory = {};\nconst byChannel = {};\nconst domainCounts = {};\n\nfor (const item of items) {\n  const cat = String(item.category || 'Other');\n  byCategory[cat] = (byCategory[cat] || 0) + 1;\n  const ch = String(item.channel || 'sms');\n  byChannel[ch] = (byChannel[ch] || 0) + 1;\n  const doms = Array.isArray(item.defangedDomains) ? item.defangedDomains : [];\n  for (const d of doms) {\n    domainCounts[d] = (domainCounts[d] || 0) + 1;\n  }\n}\n\nconst topCategories = Object.entries(byCategory)\n  .map(([category, count]) => ({ category, count }))\n  .sort((a, b) => b.count - a.count)\n  .slice(0, 5);\n\nconst topDomains = Object.entries(domainCounts)\n  .map(([domain, count]) => ({ domain, count }))\n  .sort((a, b) => b.count - a.count)\n  .slice(0, 5);\n\nconst totalReports = items.length;\nconst hasSpike = totalReports >= 2;\nconst topCategory = topCategories.length ? topCategories[0].category : 'None';\n\nconst prompt = [\n  'Write a crisp, plain-English community scam alert advisory (max 3 short sentences) based on anonymized trends.',\n  `Total verified scam reports: ${totalReports}`,\n  `Top categories: ${JSON.stringify(topCategories)}`,\n  `Channel breakdown: ${JSON.stringify(byChannel)}`,\n  'Return JSON only: {\"headline\":\"...\",\"advisory\":\"...\",\"topTip\":\"...\"}',\n].join('\\n');\n\nreturn [{\n  json: {\n    digestId: 'digest-' + Date.now(),\n    generatedAt: new Date().toISOString(),\n    windowLabel: 'Last 7 Days',\n    totalReports,\n    hasSpike,\n    topCategory,\n    topCategories,\n    topDomains,\n    byChannel,\n    aiBody: {\n      contents: [{ parts: [{ text: prompt }] }],\n      generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },\n    },\n  }\n}];"
+      }
+    },
+    {
+      "id": "9e8e7211-9de3-4af3-a2ab-a5d44d10e3ad",
+      "name": "Enough Reports for Advisory?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        940,
+        280
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "37658b3f-43bc-4987-b2e5-81ec3ac0c042",
+              "leftValue": "={{ $json.hasSpike }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b762a6c5-c224-4642-a790-92410c41ffc8",
+      "name": "AI: Summarize Safety Advisory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL || 'gemini-2.0-flash' }}:generateContent?key={{ $env.GEMINI_API_KEY || '' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.aiBody) }}",
+        "options": {
+          "timeout": 12000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "34756cf0-6c38-42ad-ba42-e18c26ea7992",
+      "name": "Parse Advisory JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        140
+      ],
+      "parameters": {
+        "jsCode": "const stats = $('Compute Trending Categories').first().json;\nconst aiRes = $input.first().json || {};\nlet parsed = null;\ntry {\n  const txt = aiRes.candidates?.[0]?.content?.parts?.[0]?.text || '';\n  parsed = JSON.parse(String(txt).replace(/^```json\\s*/i, '').replace(/```$/i, '').trim());\n} catch (_) {\n  parsed = null;\n}\nif (!parsed || !parsed.advisory) {\n  throw new Error('Digest AI response invalid; using template fallback.');\n}\nreturn [{\n  json: {\n    digestId: stats.digestId,\n    generatedAt: stats.generatedAt,\n    windowLabel: stats.windowLabel,\n    totalReports: stats.totalReports,\n    topCategory: stats.topCategory,\n    topCategories: stats.topCategories,\n    topDomains: stats.topDomains,\n    headline: String(parsed.headline || `${stats.topCategory} Leading Recent Scam Alerts`),\n    advisory: String(parsed.advisory),\n    topTip: String(parsed.topTip || 'Always verify requests independently in the official app.'),\n    sourceMode: 'live_gemini',\n  }\n}];"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "a8ac8be1-e951-4890-a6f5-322402fcef35",
+      "name": "Template Advisory Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        280
+      ],
+      "parameters": {
+        "jsCode": "const stats = $('Compute Trending Categories').first().json;\nreturn [{\n  json: {\n    digestId: stats.digestId,\n    generatedAt: stats.generatedAt,\n    windowLabel: stats.windowLabel,\n    totalReports: stats.totalReports,\n    topCategory: stats.topCategory,\n    topCategories: stats.topCategories,\n    topDomains: stats.topDomains,\n    headline: `Trending Alert: ${stats.topCategory} (${stats.totalReports} verified reports)`,\n    advisory: `In the ${stats.windowLabel.toLowerCase()}, human reviewers verified ${stats.totalReports} scam pattern(s), led by ${stats.topCategory}. Be extra cautious of urgent links, upfront fees, or OTP/UPI PIN requests.`,\n    topTip: 'Pause, do not click shortened or lookalike links, and verify using an official app or phone number.',\n    sourceMode: 'template_fallback',\n  }\n}];"
+      }
+    },
+    {
+      "id": "1249752c-27e7-481b-a9c3-01988dc661ef",
+      "name": "Publish Trending Digest to Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.PHISHGUARD_BACKEND_URL || 'http://backend:8080') + '/api/internal/trending-digest' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-PhishGuard-Internal-Key",
+              "value": "={{ $env.PHISHGUARD_INTERNAL_SECRET || 'phishguard-local-dev-secret-change-me' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "66936bc8-c6ce-419f-9900-a5ac442e2e5d",
+      "name": "No Spike - Skip Advisory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        400
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'no_spike', totalReports: $json.totalReports } }];"
+      }
+    },
+    {
+      "id": "65f65424-9e6f-430c-842e-2ef8eb404d47",
+      "name": "Digest Publish Error Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        340
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'publish_error', error: String($input.first().json?.message || 'Backend rejected digest') } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Verified Community Scams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Verified Community Scams": {
+      "main": [
+        [
+          {
+            "node": "Compute Trending Categories",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Feed Fetch Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Trending Categories": {
+      "main": [
+        [
+          {
+            "node": "Enough Reports for Advisory?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enough Reports for Advisory?": {
+      "main": [
+        [
+          {
+            "node": "AI: Summarize Safety Advisory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Spike - Skip Advisory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Summarize Safety Advisory": {
+      "main": [
+        [
+          {
+            "node": "Parse Advisory JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Template Advisory Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Advisory JSON": {
+      "main": [
+        [
+          {
+            "node": "Publish Trending Digest to Backend",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Template Advisory Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Template Advisory Fallback": {
+      "main": [
+        [
+          {
+            "node": "Publish Trending Digest to Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish Trending Digest to Backend": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Digest Publish Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}
