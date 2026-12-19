@@ -18,7 +18,9 @@ backend/data/runtime_store.json
 backend/data/*.tmp
 n8n_data/
 
-# Node / Python / OS
+# Node / Python / OS / IDE
+.idea/
+*.iml
 node_modules/
 __pycache__/
 *.pyc
